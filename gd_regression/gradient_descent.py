@@ -2,6 +2,7 @@
 #-*- coding: utf-8 -*-
 
 import numpy as np
+import matplotlib.pyplot as plt
 
 
 class GradientDescent():
@@ -23,13 +24,19 @@ class GradientDescent():
         l'appel à fit.
     """
 
-    def __init__(self, regularize=True, bias=True, alpha=3e-9):
+    def __init__(self, regularize=False, bias=True, alpha=0.1,
+                 epsilon=None, max_iter=100000, random_state=None):
         self.regularize = regularize
         self.bias = bias
         if alpha <= 0:
             raise ValueError('Alpha parameter must be > 0. Here {}.'.format(alpha))
         self.alpha = alpha
-        self.epsilon = 1e-10 if self.regularize else 1e-5
+        if epsilon is None:
+            epsilon = 1e-10 if self.regularize else 1e-5
+        self.epsilon = epsilon
+        self.max_iter = max_iter
+        self.random_state = random_state
+        self.cost_history_ = []
 
     def _add_bias(self, features):
         intercept = np.ones(features.shape[0])
@@ -63,9 +70,10 @@ class GradientDescent():
     def _classic_fit(self, features, target, parameters, predictions):
         costFct = 0
         count = 0
-        while self.testCostFct(predictions, target, costFct, self.epsilon):
+        while self.testCostFct(predictions, target, costFct, self.epsilon) and count < self.max_iter:
             count += 1
             costFct = self.costFunction(predictions, target)
+            self.cost_history_.append(costFct)
             grads = self.gradients(predictions, target, features)
             parameters = self.updateParameters(parameters, grads, self.alpha)
             predictions = self.hypothesis(features, parameters)
@@ -79,9 +87,10 @@ class GradientDescent():
         lmb = (m * 0.2) / self.alpha
         costFct = 0
         count = 0
-        while self.testRegCostFct(predictions, target, lmb, parameters, costFct, self.epsilon):
+        while self.testRegCostFct(predictions, target, lmb, parameters, costFct, self.epsilon) and count < self.max_iter:
             count += 1
             costFct = self.regCostFunction(predictions, target, lmb, parameters)
+            self.cost_history_.append(costFct)
             grads = self.regGradients(predictions, target, features, lmb, parameters)
             parameters = self.updateParameters(parameters, grads, self.alpha)
             predictions = self.hypothesis(features, parameters)
@@ -91,18 +100,40 @@ class GradientDescent():
         return parameters
 
     def fit(self, features, label, parameters=None):
+        features = np.asarray(features, dtype=float)
+        target = np.asarray(label, dtype=float).reshape(-1, 1)
         if self.bias:
             features = self._add_bias(features)
         if parameters is None:
             n = features.shape[1]
-            parameters = np.random.rand(n, 1)
+            rng = np.random.default_rng(self.random_state)
+            parameters = rng.random((n, 1))
+        self.cost_history_ = []
         predictions = self.hypothesis(features, parameters)
         if self.regularize:
-            self.parameters_ = self._regularize_fit(features, label, parameters, predictions)
+            self.parameters_ = self._regularize_fit(features, target, parameters, predictions)
         else:
-            self.parameters_ = self._classic_fit(features, label, parameters, predictions)
+            self.parameters_ = self._classic_fit(features, target, parameters, predictions)
+        return self
 
     def predict(self, new_features):
         if self.bias:
             new_features = self._add_bias(new_features)
         return self.hypothesis(new_features, self.parameters_)
+
+    def score(self, features, label):
+        """Calcule le coefficient de détermination R2."""
+        target = np.asarray(label, dtype=float).reshape(-1, 1)
+        predictions = self.predict(np.asarray(features, dtype=float))
+        ss_res = np.square(target - predictions).sum()
+        ss_tot = np.square(target - target.mean()).sum()
+        return 1 - ss_res / ss_tot
+
+    def plot(self):
+        """Affiche la convergence de la fonction coût."""
+        plt.figure()
+        plt.plot(self.cost_history_)
+        plt.xlabel("Itération")
+        plt.ylabel("Fonction coût")
+        plt.title("Convergence de la descente de gradient")
+        plt.show()

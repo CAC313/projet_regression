@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+#-*- coding: utf-8 -*-
+
+import numpy as np
+
+
+class GradientDescent():
+    """Descente de gradient avec régularisation optionnelle.
+
+    Parameters
+    ----------
+    regularize : bool
+        Si True, la régularisation L2 est utilisée.
+    bias : bool
+        Si True, une colonne de biais (constante 1) est ajoutée aux features.
+    alpha : float > 0
+        Pas d'apprentissage utilisé lors de la mise à jour des paramètres.
+
+    Attributes
+    ----------
+    parameters_ : 2d sequence of float
+        Paramètres estimés par fit (une colonne). Disponible uniquement après
+        l'appel à fit.
+    """
+
+    def __init__(self, regularize=True, bias=True, alpha=3e-9):
+        self.regularize = regularize
+        self.bias = bias
+        if alpha <= 0:
+            raise ValueError('Alpha parameter must be > 0. Here {}.'.format(alpha))
+        self.alpha = alpha
+        self.epsilon = 1e-10 if self.regularize else 1e-5
+
+    def _add_bias(self, features):
+        intercept = np.ones(features.shape[0])
+        features = np.column_stack([features, intercept])
+        return features
+
+    def hypothesis(self, x, theta):
+        return np.dot(x, theta)
+
+    def costFunction(self, yhat, y):
+        return np.square(yhat - y).sum() / (2 * y.shape[0])
+
+    def regCostFunction(self, yhat, y, lmb, theta):
+        return self.costFunction(yhat, y) + lmb / (2 * y.shape[0]) * np.square(theta).sum()
+
+    def gradients(self, yhat, y, x):
+        return (((yhat - y) * x).sum(axis=0) / x.shape[0]).reshape(x.shape[1], 1)
+
+    def regGradients(self, yhat, y, x, lmb, theta):
+        return (((yhat - y) * x).sum(axis=0) / x.shape[0]).reshape(x.shape[1], 1) + lmb / x.shape[0] * theta
+
+    def updateParameters(self, parameters, grads, alpha):
+        return parameters - alpha * grads
+
+    def testCostFct(self, yhat, y, prevCostFct, epsilon):
+        return np.abs(self.costFunction(yhat, y) - prevCostFct) >= epsilon * prevCostFct
+
+    def testRegCostFct(self, yhat, y, lmb, theta, prevCostFct, epsilon):
+        return np.abs(self.regCostFunction(yhat, y, lmb, theta) - prevCostFct) >= epsilon * prevCostFct
+
+    def _classic_fit(self, features, target, parameters, predictions):
+        costFct = 0
+        count = 0
+        while self.testCostFct(predictions, target, costFct, self.epsilon):
+            count += 1
+            costFct = self.costFunction(predictions, target)
+            grads = self.gradients(predictions, target, features)
+            parameters = self.updateParameters(parameters, grads, self.alpha)
+            predictions = self.hypothesis(features, parameters)
+            if count % 1000 == 0:
+                print('%3i : cost function = {}'.format(costFct) % count)
+        print("\nFinish: {} steps, cost function = {}".format(count, costFct))
+        return parameters
+
+    def _regularize_fit(self, features, target, parameters, predictions):
+        m = features.shape[0]
+        lmb = (m * 0.2) / self.alpha
+        costFct = 0
+        count = 0
+        while self.testRegCostFct(predictions, target, lmb, parameters, costFct, self.epsilon):
+            count += 1
+            costFct = self.regCostFunction(predictions, target, lmb, parameters)
+            grads = self.regGradients(predictions, target, features, lmb, parameters)
+            parameters = self.updateParameters(parameters, grads, self.alpha)
+            predictions = self.hypothesis(features, parameters)
+            if count % 10 == 0:
+                print('%3i : cost function = {}'.format(costFct) % count)
+        print("\nFinish: {} steps, cost function = {}".format(count, costFct))
+        return parameters
+
+    def fit(self, features, label, parameters=None):
+        if self.bias:
+            features = self._add_bias(features)
+        if parameters is None:
+            n = features.shape[1]
+            parameters = np.random.rand(n, 1)
+        predictions = self.hypothesis(features, parameters)
+        if self.regularize:
+            self.parameters_ = self._regularize_fit(features, label, parameters, predictions)
+        else:
+            self.parameters_ = self._classic_fit(features, label, parameters, predictions)
+
+    def predict(self, new_features):
+        if self.bias:
+            new_features = self._add_bias(new_features)
+        return self.hypothesis(new_features, self.parameters_)

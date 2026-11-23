@@ -25,12 +25,15 @@ class GradientDescent():
     """
 
     def __init__(self, regularize=False, bias=True, alpha=0.1,
-                 epsilon=None, max_iter=100000, random_state=None):
+                 lmbda=1.0, epsilon=None, max_iter=100000, random_state=None):
         self.regularize = regularize
         self.bias = bias
         if alpha <= 0:
             raise ValueError('Alpha parameter must be > 0. Here {}.'.format(alpha))
         self.alpha = alpha
+        if lmbda < 0:
+            raise ValueError('lmbda must be >= 0. Here {}.'.format(lmbda))
+        self.lmbda = lmbda
         if epsilon is None:
             epsilon = 1e-10 if self.regularize else 1e-5
         self.epsilon = epsilon
@@ -50,13 +53,19 @@ class GradientDescent():
         return np.square(yhat - y).sum() / (2 * y.shape[0])
 
     def regCostFunction(self, yhat, y, lmb, theta):
-        return self.costFunction(yhat, y) + lmb / (2 * y.shape[0]) * np.square(theta).sum()
+        return self.costFunction(yhat, y) + lmb / (2 * y.shape[0]) * np.square(self._penalized(theta)).sum()
+    def _penalized(self, theta):
+        """Retourne theta sans le biais (le biais n'est pas pénalisé)."""
+        theta = theta.copy()
+        if self.bias:
+            theta[-1] = 0.0
+        return theta    
 
     def gradients(self, yhat, y, x):
         return (((yhat - y) * x).sum(axis=0) / x.shape[0]).reshape(x.shape[1], 1)
 
     def regGradients(self, yhat, y, x, lmb, theta):
-        return (((yhat - y) * x).sum(axis=0) / x.shape[0]).reshape(x.shape[1], 1) + lmb / x.shape[0] * theta
+        return (((yhat - y) * x).sum(axis=0) / x.shape[0]).reshape(x.shape[1], 1) + lmb / x.shape[0] * self._penalized(theta)
 
     def updateParameters(self, parameters, grads, alpha):
         return parameters - alpha * grads
@@ -66,6 +75,7 @@ class GradientDescent():
 
     def testRegCostFct(self, yhat, y, lmb, theta, prevCostFct, epsilon):
         return np.abs(self.regCostFunction(yhat, y, lmb, theta) - prevCostFct) >= epsilon * prevCostFct
+        
 
     def _classic_fit(self, features, target, parameters, predictions):
         costFct = 0
@@ -84,7 +94,7 @@ class GradientDescent():
 
     def _regularize_fit(self, features, target, parameters, predictions):
         m = features.shape[0]
-        lmb = (m * 0.2) / self.alpha
+        lmb = self.lmbda
         costFct = 0
         count = 0
         while self.testRegCostFct(predictions, target, lmb, parameters, costFct, self.epsilon) and count < self.max_iter:

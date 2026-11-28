@@ -1,31 +1,82 @@
 #!/usr/bin/env python3
 #-*- coding: utf-8 -*-
+"""Descente de gradient pour la régression linéaire, avec régularisation Ridge."""
 
 import numpy as np
 import matplotlib.pyplot as plt
 
 
 class GradientDescent():
-    """Descente de gradient avec régularisation optionnelle.
+    r"""Régression linéaire par descente de gradient, avec Ridge optionnel.
+
+    Le modèle prédit :math:`\hat{y} = Xw + b`. Les paramètres sont obtenus en
+    minimisant la fonction coût
+
+    .. math::
+
+        J = \frac{1}{2n}\sum_{i=1}^{n}(\hat{y}_i - y_i)^2
+            + \frac{\lambda}{2n}\sum_{j=1}^{k} w_j^2
+
+    où le second terme (pénalité Ridge) n'est présent que si
+    ``regularize=True`` et ne porte jamais sur le biais :math:`b`. À chaque
+    itération, les paramètres sont mis à jour par
+    :math:`\theta \leftarrow \theta - \alpha \nabla J`.
 
     Parameters
     ----------
-    regularize : bool
-        Si True, la régularisation L2 est utilisée.
-    bias : bool
-        Si True, une colonne de biais (constante 1) est ajoutée aux features.
-    alpha : float > 0
-        Pas d'apprentissage utilisé lors de la mise à jour des paramètres.
+    regularize : bool, default=False
+        Si True, ajoute la pénalité L2 (Ridge) au coût.
+    bias : bool, default=True
+        Si True, une colonne de 1 est ajoutée aux variables pour estimer le
+        biais.
+    alpha : float, default=0.1
+        Pas d'apprentissage (strictement positif).
+    lmbda : float, default=1.0
+        Force de la pénalité Ridge (positive ou nulle), utilisée seulement si
+        ``regularize=True``. Elle correspond au paramètre ``alpha`` de
+        ``sklearn.linear_model.Ridge``.
+    normalize : bool, default=True
+        Si True, les variables sont standardisées (moyenne nulle, écart-type 1)
+        avec les statistiques apprises dans ``fit``, puis les mêmes
+        statistiques sont appliquées dans ``predict`` et ``score``.
+    epsilon : float, optional
+        Seuil relatif du critère d'arrêt : la descente s'arrête quand le coût
+        varie de moins de ``epsilon`` fois sa valeur précédente. Par défaut
+        ``1e-10``.
+    max_iter : int, default=100000
+        Nombre maximal d'itérations.
+    random_state : int, optional
+        Graine de l'initialisation aléatoire des paramètres.
 
     Attributes
     ----------
-    parameters_ : 2d sequence of float
-        Paramètres estimés par fit (une colonne). Disponible uniquement après
-        l'appel à fit.
+    parameters_ : numpy.ndarray of shape (k + 1, 1)
+        Paramètres estimés ; le biais est la dernière ligne. Si
+        ``normalize=True``, les coefficients sont exprimés en variables
+        standardisées. Disponible après l'appel à ``fit``.
+    cost_history_ : list of float
+        Valeur du coût à chaque itération.
+    mean_ : numpy.ndarray or None
+        Moyenne des variables apprise par ``fit`` (si ``normalize=True``).
+    scale_ : numpy.ndarray or None
+        Écart-type des variables appris par ``fit`` (si ``normalize=True``).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> rng = np.random.default_rng(0)
+    >>> X = rng.normal(size=(100, 2))
+    >>> y = X @ np.array([2.0, -1.0]) + 3.0
+    >>> modele = GradientDescent(epsilon=1e-12, random_state=0).fit(X, y)  # doctest: +ELLIPSIS
+    <BLANKLINE>
+    Finish: ... steps, cost function = ...
+    >>> print(round(float(modele.score(X, y)), 3))
+    1.0
     """
 
     def __init__(self, regularize=False, bias=True, alpha=0.1,
-                 lmbda=1.0,normalize=True, epsilon=None, max_iter=100000, random_state=None):
+                 lmbda=1.0, normalize=True, epsilon=None, max_iter=100000,
+                 random_state=None):
         self.regularize = regularize
         self.bias = bias
         if alpha <= 0:
@@ -35,7 +86,7 @@ class GradientDescent():
             raise ValueError('lmbda must be >= 0. Here {}.'.format(lmbda))
         self.lmbda = lmbda
         if epsilon is None:
-            epsilon = 1e-10 if self.regularize else 1e-5
+            epsilon = 1e-10
         self.epsilon = epsilon
         self.max_iter = max_iter
         self.normalize = normalize
@@ -43,49 +94,190 @@ class GradientDescent():
         self.scale_ = None
         self.random_state = random_state
         self.cost_history_ = []
+
     def _scale(self, features):
-        """Standardise les variables avec la moyenne et l'écart-type appris dans fit."""
+        """Standardise les variables avec la moyenne et l'écart-type appris."""
         if not self.normalize:
             return features
-        return (features - self.mean_) / self.scale_    
+        return (features - self.mean_) / self.scale_
 
     def _add_bias(self, features):
+        """Ajoute une colonne de 1 (biais) à droite des variables."""
         intercept = np.ones(features.shape[0])
         features = np.column_stack([features, intercept])
         return features
 
-    def hypothesis(self, x, theta):
-        return np.dot(x, theta)
-
-    def costFunction(self, yhat, y):
-        return np.square(yhat - y).sum() / (2 * y.shape[0])
-
-    def regCostFunction(self, yhat, y, lmb, theta):
-        return self.costFunction(yhat, y) + lmb / (2 * y.shape[0]) * np.square(self._penalized(theta)).sum()
     def _penalized(self, theta):
-        """Retourne theta sans le biais (le biais n'est pas pénalisé)."""
+        """Retourne ``theta`` avec le biais mis à zéro (le biais n'est pas pénalisé)."""
         theta = theta.copy()
         if self.bias:
             theta[-1] = 0.0
-        return theta    
+        return theta
+
+    def hypothesis(self, x, theta):
+        """Calcule les prédictions du modèle linéaire.
+
+        Parameters
+        ----------
+        x : numpy.ndarray of shape (n, k)
+            Variables d'entrée (avec la colonne de biais si ``bias=True``).
+        theta : numpy.ndarray of shape (k, 1)
+            Paramètres du modèle.
+
+        Returns
+        -------
+        numpy.ndarray of shape (n, 1)
+            Prédictions ``x @ theta``.
+        """
+        return np.dot(x, theta)
+
+    def costFunction(self, yhat, y):
+        """Calcule le coût quadratique moyen (divisé par 2).
+
+        Parameters
+        ----------
+        yhat : numpy.ndarray of shape (n, 1)
+            Valeurs prédites.
+        y : numpy.ndarray of shape (n, 1)
+            Valeurs observées.
+
+        Returns
+        -------
+        float
+            :math:`\\frac{1}{2n}\\sum (\\hat{y} - y)^2`.
+        """
+        return np.square(yhat - y).sum() / (2 * y.shape[0])
+
+    def regCostFunction(self, yhat, y, lmb, theta):
+        """Calcule le coût avec la pénalité Ridge (le biais n'est pas pénalisé).
+
+        Parameters
+        ----------
+        yhat : numpy.ndarray of shape (n, 1)
+            Valeurs prédites.
+        y : numpy.ndarray of shape (n, 1)
+            Valeurs observées.
+        lmb : float
+            Force de la pénalité.
+        theta : numpy.ndarray of shape (k, 1)
+            Paramètres du modèle.
+
+        Returns
+        -------
+        float
+            Coût quadratique plus :math:`\\frac{\\lambda}{2n}\\sum w_j^2`.
+        """
+        return self.costFunction(yhat, y) + lmb / (2 * y.shape[0]) * np.square(self._penalized(theta)).sum()
 
     def gradients(self, yhat, y, x):
+        """Calcule le gradient du coût par rapport aux paramètres.
+
+        Parameters
+        ----------
+        yhat : numpy.ndarray of shape (n, 1)
+            Valeurs prédites.
+        y : numpy.ndarray of shape (n, 1)
+            Valeurs observées.
+        x : numpy.ndarray of shape (n, k)
+            Variables d'entrée (avec la colonne de biais si ``bias=True``).
+
+        Returns
+        -------
+        numpy.ndarray of shape (k, 1)
+            Gradient :math:`\\frac{1}{n} X^T (\\hat{y} - y)`.
+        """
         return (((yhat - y) * x).sum(axis=0) / x.shape[0]).reshape(x.shape[1], 1)
 
     def regGradients(self, yhat, y, x, lmb, theta):
+        """Calcule le gradient du coût avec la pénalité Ridge.
+
+        Parameters
+        ----------
+        yhat : numpy.ndarray of shape (n, 1)
+            Valeurs prédites.
+        y : numpy.ndarray of shape (n, 1)
+            Valeurs observées.
+        x : numpy.ndarray of shape (n, k)
+            Variables d'entrée (avec la colonne de biais si ``bias=True``).
+        lmb : float
+            Force de la pénalité.
+        theta : numpy.ndarray of shape (k, 1)
+            Paramètres du modèle.
+
+        Returns
+        -------
+        numpy.ndarray of shape (k, 1)
+            Gradient du coût pénalisé (le biais n'est pas pénalisé).
+        """
         return (((yhat - y) * x).sum(axis=0) / x.shape[0]).reshape(x.shape[1], 1) + lmb / x.shape[0] * self._penalized(theta)
 
     def updateParameters(self, parameters, grads, alpha):
+        """Fait un pas de descente de gradient.
+
+        Parameters
+        ----------
+        parameters : numpy.ndarray of shape (k, 1)
+            Paramètres actuels.
+        grads : numpy.ndarray of shape (k, 1)
+            Gradient du coût.
+        alpha : float
+            Pas d'apprentissage.
+
+        Returns
+        -------
+        numpy.ndarray of shape (k, 1)
+            Paramètres mis à jour ``parameters - alpha * grads``.
+        """
         return parameters - alpha * grads
 
     def testCostFct(self, yhat, y, prevCostFct, epsilon):
+        """Teste s'il faut continuer la descente (coût sans pénalité).
+
+        Parameters
+        ----------
+        yhat : numpy.ndarray of shape (n, 1)
+            Valeurs prédites.
+        y : numpy.ndarray of shape (n, 1)
+            Valeurs observées.
+        prevCostFct : float
+            Coût de l'itération précédente.
+        epsilon : float
+            Seuil relatif d'arrêt.
+
+        Returns
+        -------
+        bool
+            True si le coût a varié d'au moins ``epsilon * prevCostFct``.
+        """
         return np.abs(self.costFunction(yhat, y) - prevCostFct) >= epsilon * prevCostFct
 
     def testRegCostFct(self, yhat, y, lmb, theta, prevCostFct, epsilon):
+        """Teste s'il faut continuer la descente (coût avec pénalité Ridge).
+
+        Parameters
+        ----------
+        yhat : numpy.ndarray of shape (n, 1)
+            Valeurs prédites.
+        y : numpy.ndarray of shape (n, 1)
+            Valeurs observées.
+        lmb : float
+            Force de la pénalité.
+        theta : numpy.ndarray of shape (k, 1)
+            Paramètres du modèle.
+        prevCostFct : float
+            Coût de l'itération précédente.
+        epsilon : float
+            Seuil relatif d'arrêt.
+
+        Returns
+        -------
+        bool
+            True si le coût a varié d'au moins ``epsilon * prevCostFct``.
+        """
         return np.abs(self.regCostFunction(yhat, y, lmb, theta) - prevCostFct) >= epsilon * prevCostFct
-        
 
     def _classic_fit(self, features, target, parameters, predictions):
+        """Descente de gradient sans régularisation."""
         costFct = 0
         count = 0
         while self.testCostFct(predictions, target, costFct, self.epsilon) and count < self.max_iter:
@@ -101,7 +293,7 @@ class GradientDescent():
         return parameters
 
     def _regularize_fit(self, features, target, parameters, predictions):
-        m = features.shape[0]
+        """Descente de gradient avec pénalité Ridge."""
         lmb = self.lmbda
         costFct = 0
         count = 0
@@ -118,6 +310,23 @@ class GradientDescent():
         return parameters
 
     def fit(self, features, label, parameters=None):
+        """Entraîne le modèle par descente de gradient.
+
+        Parameters
+        ----------
+        features : array-like of shape (n, k)
+            Variables d'entrée.
+        label : array-like of shape (n,) or (n, 1)
+            Valeurs à prédire.
+        parameters : numpy.ndarray of shape (k + 1, 1), optional
+            Paramètres initiaux. Par défaut, tirés au hasard (voir
+            ``random_state``).
+
+        Returns
+        -------
+        self : GradientDescent
+            Le modèle entraîné, ce qui permet d'enchaîner les appels.
+        """
         features = np.asarray(features, dtype=float)
         target = np.asarray(label, dtype=float).reshape(-1, 1)
         if self.normalize:
@@ -140,13 +349,40 @@ class GradientDescent():
         return self
 
     def predict(self, new_features):
+        """Prédit les valeurs cibles pour de nouvelles observations.
+
+        Parameters
+        ----------
+        new_features : array-like of shape (m, k)
+            Variables d'entrée, dans les mêmes unités que celles données à
+            ``fit`` (la standardisation est appliquée automatiquement).
+
+        Returns
+        -------
+        numpy.ndarray of shape (m, 1)
+            Valeurs prédites.
+        """
+        new_features = self._scale(np.asarray(new_features, dtype=float))
         if self.bias:
-            new_features = self._scale(np.asarray(new_features, dtype=float))
             new_features = self._add_bias(new_features)
         return self.hypothesis(new_features, self.parameters_)
 
     def score(self, features, label):
-        """Calcule le coefficient de détermination R2."""
+        r"""Calcule le coefficient de détermination :math:`R^2`.
+
+        Parameters
+        ----------
+        features : array-like of shape (m, k)
+            Variables d'entrée.
+        label : array-like of shape (m,) or (m, 1)
+            Valeurs observées.
+
+        Returns
+        -------
+        float
+            :math:`R^2 = 1 - SS_{res} / SS_{tot}`. Vaut 1 pour une prédiction
+            parfaite et 0 pour un modèle qui prédit toujours la moyenne.
+        """
         target = np.asarray(label, dtype=float).reshape(-1, 1)
         predictions = self.predict(np.asarray(features, dtype=float))
         ss_res = np.square(target - predictions).sum()
@@ -154,7 +390,7 @@ class GradientDescent():
         return 1 - ss_res / ss_tot
 
     def plot(self):
-        """Affiche la convergence de la fonction coût."""
+        """Affiche la convergence de la fonction coût en fonction des itérations."""
         plt.figure()
         plt.plot(self.cost_history_)
         plt.xlabel("Itération")

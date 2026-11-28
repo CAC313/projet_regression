@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gd-regression"
+version = "0.1.0"
+description = "Régression linéaire par descente de gradient avec régularisation Ridge"
+requires-python = ">=3.9"
+dependencies = ["numpy", "matplotlib"]
+
+[tool.setuptools]
+packages = ["gd_regression"]

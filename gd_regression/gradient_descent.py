@@ -25,7 +25,7 @@ class GradientDescent():
     """
 
     def __init__(self, regularize=False, bias=True, alpha=0.1,
-                 lmbda=1.0, epsilon=None, max_iter=100000, random_state=None):
+                 lmbda=1.0,normalize=True, epsilon=None, max_iter=100000, random_state=None):
         self.regularize = regularize
         self.bias = bias
         if alpha <= 0:
@@ -38,8 +38,16 @@ class GradientDescent():
             epsilon = 1e-10 if self.regularize else 1e-5
         self.epsilon = epsilon
         self.max_iter = max_iter
+        self.normalize = normalize
+        self.mean_ = None
+        self.scale_ = None
         self.random_state = random_state
         self.cost_history_ = []
+    def _scale(self, features):
+        """Standardise les variables avec la moyenne et l'écart-type appris dans fit."""
+        if not self.normalize:
+            return features
+        return (features - self.mean_) / self.scale_    
 
     def _add_bias(self, features):
         intercept = np.ones(features.shape[0])
@@ -112,6 +120,11 @@ class GradientDescent():
     def fit(self, features, label, parameters=None):
         features = np.asarray(features, dtype=float)
         target = np.asarray(label, dtype=float).reshape(-1, 1)
+        if self.normalize:
+            self.mean_ = features.mean(axis=0)
+            self.scale_ = features.std(axis=0)
+            self.scale_[self.scale_ == 0] = 1.0
+        features = self._scale(features)
         if self.bias:
             features = self._add_bias(features)
         if parameters is None:
@@ -128,6 +141,7 @@ class GradientDescent():
 
     def predict(self, new_features):
         if self.bias:
+            new_features = self._scale(np.asarray(new_features, dtype=float))
             new_features = self._add_bias(new_features)
         return self.hypothesis(new_features, self.parameters_)
 

@@ -78,3 +78,81 @@ def test_random_state_reproductible(donnees):
 def test_alpha_negatif_interdit():
     with pytest.raises(ValueError):
         GradientDescent(alpha=-1.0)
+
+
+# ---------------------------------------------------------------------------
+# Lasso et Elastic Net
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def donnees_creuses():
+    """13 variables corrélées dont seulement 3 sont réellement utiles."""
+    rng = np.random.default_rng(2)
+    n, k = 201, 13
+    commun = rng.normal(size=(n, 1))
+    X = 0.8 * commun + 0.6 * rng.normal(size=(n, k))
+    beta = np.zeros(k)
+    beta[[0, 3, 7]] = [3.0, -2.0, 1.5]
+    y = X @ beta + 19 + rng.normal(scale=2.0, size=n)
+    return X, y
+
+
+def ajuster(X, y, **params):
+    return GradientDescent(regularize=True, alpha=0.1, epsilon=1e-14,
+                           random_state=0, max_iter=200000, **params).fit(X, y)
+
+
+def test_lasso_egal_sklearn(donnees_creuses):
+    lm = pytest.importorskip("sklearn.linear_model")
+    preprocessing = pytest.importorskip("sklearn.preprocessing")
+    X, y = donnees_creuses
+    n = len(y)
+    modele = ajuster(X, y, penalty="l1", lmbda=10.0)
+    Xs = preprocessing.StandardScaler().fit_transform(X)
+    ref = lm.Lasso(alpha=10.0 / n, tol=1e-12, max_iter=200000).fit(Xs, y)
+    attendu = np.append(ref.coef_, ref.intercept_)
+    assert np.allclose(modele.parameters_.ravel(), attendu, atol=1e-4)
+
+
+def test_elasticnet_egal_sklearn(donnees_creuses):
+    lm = pytest.importorskip("sklearn.linear_model")
+    preprocessing = pytest.importorskip("sklearn.preprocessing")
+    X, y = donnees_creuses
+    n = len(y)
+    modele = ajuster(X, y, penalty="elasticnet", l1_ratio=0.5, lmbda=10.0)
+    Xs = preprocessing.StandardScaler().fit_transform(X)
+    ref = lm.ElasticNet(alpha=10.0 / n, l1_ratio=0.5, tol=1e-12, max_iter=200000).fit(Xs, y)
+    attendu = np.append(ref.coef_, ref.intercept_)
+    assert np.allclose(modele.parameters_.ravel(), attendu, atol=1e-4)
+
+
+def test_lasso_annule_des_coefficients_mais_pas_ridge(donnees_creuses):
+    X, y = donnees_creuses
+    lasso = ajuster(X, y, penalty="l1", lmbda=30.0)
+    ridge = ajuster(X, y, penalty="l2", lmbda=30.0)
+    assert (lasso.parameters_[:-1] == 0).sum() >= 1
+    assert (ridge.parameters_[:-1] == 0).sum() == 0
+
+
+def test_elasticnet_cas_limites(donnees_creuses):
+    X, y = donnees_creuses
+    assert np.allclose(ajuster(X, y, penalty="elasticnet", l1_ratio=0.0, lmbda=10.0).parameters_,
+                       ajuster(X, y, penalty="l2", lmbda=10.0).parameters_)
+    assert np.allclose(ajuster(X, y, penalty="elasticnet", l1_ratio=1.0, lmbda=10.0).parameters_,
+                       ajuster(X, y, penalty="l1", lmbda=10.0).parameters_)
+
+
+def test_lasso_tout_nul_au_dela_de_lmbda_max(donnees_creuses):
+    X, y = donnees_creuses
+    Xs = (X - X.mean(axis=0)) / X.std(axis=0)
+    lmbda_max = np.abs(Xs.T @ (y - y.mean())).max()
+    modele = ajuster(X, y, penalty="l1", lmbda=1.05 * lmbda_max)
+    assert np.all(modele.parameters_[:-1] == 0)
+    assert modele.parameters_[-1, 0] == pytest.approx(y.mean(), abs=1e-6)   # le biais n'est pas pénalisé
+
+
+def test_penalty_et_l1_ratio_invalides():
+    with pytest.raises(ValueError):
+        GradientDescent(penalty="l3")
+    with pytest.raises(ValueError):
+        GradientDescent(l1_ratio=1.5)

@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 
 
 class GradientDescent():
-    r"""Régression linéaire par descente de gradient, avec Ridge optionnel.
+    r"""Régression linéaire par descente de gradient (Ridge, Lasso, Elastic Net).
 
     Le modèle prédit :math:`\hat{y} = Xw + b`. Les paramètres sont obtenus en
     minimisant la fonction coût
@@ -15,26 +15,40 @@ class GradientDescent():
     .. math::
 
         J = \frac{1}{2n}\sum_{i=1}^{n}(\hat{y}_i - y_i)^2
-            + \frac{\lambda}{2n}\sum_{j=1}^{k} w_j^2
+            + \frac{\lambda}{n}\left[\rho \sum_{j=1}^{k} |w_j|
+            + \frac{1-\rho}{2}\sum_{j=1}^{k} w_j^2\right]
 
-    où le second terme (pénalité Ridge) n'est présent que si
-    ``regularize=True`` et ne porte jamais sur le biais :math:`b`. À chaque
-    itération, les paramètres sont mis à jour par
-    :math:`\theta \leftarrow \theta - \alpha \nabla J`.
+    où le terme de pénalité n'est présent que si ``regularize=True`` et ne
+    porte jamais sur le biais :math:`b`. Le paramètre :math:`\rho` vaut 0 pour
+    Ridge (``penalty='l2'``), 1 pour Lasso (``penalty='l1'``) et ``l1_ratio``
+    pour Elastic Net (``penalty='elasticnet'``).
+
+    À chaque itération, les paramètres font un pas de descente de gradient
+    :math:`\theta \leftarrow \theta - \alpha \nabla J`. La partie L1 n'étant pas
+    dérivable en 0, elle est traitée par un *seuillage doux* après chaque pas
+    (méthode du gradient proximal), ce qui permet d'obtenir des coefficients
+    exactement nuls.
 
     Parameters
     ----------
     regularize : bool, default=False
-        Si True, ajoute la pénalité L2 (Ridge) au coût.
+        Si True, ajoute une pénalité au coût (voir ``penalty``).
     bias : bool, default=True
         Si True, une colonne de 1 est ajoutée aux variables pour estimer le
         biais.
     alpha : float, default=0.1
         Pas d'apprentissage (strictement positif).
     lmbda : float, default=1.0
-        Force de la pénalité Ridge (positive ou nulle), utilisée seulement si
-        ``regularize=True``. Elle correspond au paramètre ``alpha`` de
-        ``sklearn.linear_model.Ridge``.
+        Force de la pénalité (positive ou nulle), utilisée seulement si
+        ``regularize=True``. Pour ``penalty='l2'``, elle correspond au paramètre
+        ``alpha`` de ``sklearn.linear_model.Ridge`` ; pour Lasso et Elastic Net,
+        le ``alpha`` de scikit-learn vaut ``lmbda / n``.
+    penalty : {'l2', 'l1', 'elasticnet'}, default='l2'
+        Type de pénalité utilisé si ``regularize=True`` : Ridge, Lasso ou
+        Elastic Net.
+    l1_ratio : float, default=0.5
+        Part de la pénalité L1 dans Elastic Net, entre 0 (Ridge) et 1 (Lasso).
+        Utilisé seulement si ``penalty='elasticnet'``.
     normalize : bool, default=True
         Si True, les variables sont standardisées (moyenne nulle, écart-type 1)
         avec les statistiques apprises dans ``fit``, puis les mêmes
@@ -75,8 +89,8 @@ class GradientDescent():
     """
 
     def __init__(self, regularize=False, bias=True, alpha=0.1,
-                 lmbda=1.0, normalize=True, epsilon=None, max_iter=100000,
-                 random_state=None):
+                 lmbda=1.0, penalty='l2', l1_ratio=0.5, normalize=True,
+                 epsilon=None, max_iter=100000, random_state=None):
         self.regularize = regularize
         self.bias = bias
         if alpha <= 0:
@@ -85,6 +99,12 @@ class GradientDescent():
         if lmbda < 0:
             raise ValueError('lmbda must be >= 0. Here {}.'.format(lmbda))
         self.lmbda = lmbda
+        if penalty not in ('l2', 'l1', 'elasticnet'):
+            raise ValueError("penalty must be 'l2', 'l1' or 'elasticnet'. Here {}.".format(penalty))
+        if not 0 <= l1_ratio <= 1:
+            raise ValueError('l1_ratio must be in [0, 1]. Here {}.'.format(l1_ratio))
+        self.penalty = penalty
+        self.l1_ratio = l1_ratio
         if epsilon is None:
             epsilon = 1e-10
         self.epsilon = epsilon
@@ -113,6 +133,38 @@ class GradientDescent():
         if self.bias:
             theta[-1] = 0.0
         return theta
+
+    def _l1_weight(self):
+        """Part L1 de la pénalité : 0 (Ridge), 1 (Lasso) ou ``l1_ratio`` (Elastic Net)."""
+        if self.penalty == 'l1':
+            return 1.0
+        if self.penalty == 'elasticnet':
+            return self.l1_ratio
+        return 0.0
+
+    def _soft_threshold(self, theta, n):
+        """Étape proximale de la pénalité L1 (seuillage doux, biais exclu).
+
+        Parameters
+        ----------
+        theta : numpy.ndarray of shape (k, 1)
+            Paramètres après le pas de gradient.
+        n : int
+            Nombre d'observations.
+
+        Returns
+        -------
+        numpy.ndarray of shape (k, 1)
+            Paramètres dont les petits coefficients ont été ramenés à 0.
+        """
+        rho = self._l1_weight()
+        if rho == 0.0:
+            return theta
+        seuil = self.alpha * self.lmbda * rho / n
+        res = np.sign(theta) * np.maximum(np.abs(theta) - seuil, 0.0)
+        if self.bias:
+            res[-1] = theta[-1]
+        return res
 
     def hypothesis(self, x, theta):
         """Calcule les prédictions du modèle linéaire.
@@ -149,7 +201,7 @@ class GradientDescent():
         return np.square(yhat - y).sum() / (2 * y.shape[0])
 
     def regCostFunction(self, yhat, y, lmb, theta):
-        """Calcule le coût avec la pénalité Ridge (le biais n'est pas pénalisé).
+        r"""Calcule le coût avec la pénalité choisie (le biais n'est pas pénalisé).
 
         Parameters
         ----------
@@ -165,9 +217,13 @@ class GradientDescent():
         Returns
         -------
         float
-            Coût quadratique plus :math:`\\frac{\\lambda}{2n}\\sum w_j^2`.
+            Coût quadratique plus
+            :math:`\frac{\lambda}{n}[\rho\sum|w_j| + \frac{1-\rho}{2}\sum w_j^2]`.
         """
-        return self.costFunction(yhat, y) + lmb / (2 * y.shape[0]) * np.square(self._penalized(theta)).sum()
+        rho = self._l1_weight()
+        w = self._penalized(theta)
+        penalite = rho * np.abs(w).sum() + (1 - rho) / 2 * np.square(w).sum()
+        return self.costFunction(yhat, y) + lmb / y.shape[0] * penalite
 
     def gradients(self, yhat, y, x):
         """Calcule le gradient du coût par rapport aux paramètres.
@@ -189,7 +245,11 @@ class GradientDescent():
         return (((yhat - y) * x).sum(axis=0) / x.shape[0]).reshape(x.shape[1], 1)
 
     def regGradients(self, yhat, y, x, lmb, theta):
-        """Calcule le gradient du coût avec la pénalité Ridge.
+        """Calcule le gradient de la partie dérivable du coût pénalisé.
+
+        La partie L1 n'est pas dérivable en 0 : elle est traitée séparément par
+        ``_soft_threshold``. Ici, seule la partie L2 de la pénalité s'ajoute au
+        gradient de l'erreur quadratique.
 
         Parameters
         ----------
@@ -207,9 +267,12 @@ class GradientDescent():
         Returns
         -------
         numpy.ndarray of shape (k, 1)
-            Gradient du coût pénalisé (le biais n'est pas pénalisé).
+            Gradient de l'erreur quadratique plus la partie L2 de la pénalité (le
+            biais n'est pas pénalisé).
         """
-        return (((yhat - y) * x).sum(axis=0) / x.shape[0]).reshape(x.shape[1], 1) + lmb / x.shape[0] * self._penalized(theta)
+        rho = self._l1_weight()
+        return ((((yhat - y) * x).sum(axis=0) / x.shape[0]).reshape(x.shape[1], 1)
+                + lmb / x.shape[0] * (1 - rho) * self._penalized(theta))
 
     def updateParameters(self, parameters, grads, alpha):
         """Fait un pas de descente de gradient.
@@ -293,7 +356,7 @@ class GradientDescent():
         return parameters
 
     def _regularize_fit(self, features, target, parameters, predictions):
-        """Descente de gradient avec pénalité Ridge."""
+        """Descente de gradient avec pénalité (Ridge, Lasso ou Elastic Net)."""
         lmb = self.lmbda
         costFct = 0
         count = 0
@@ -303,6 +366,7 @@ class GradientDescent():
             self.cost_history_.append(costFct)
             grads = self.regGradients(predictions, target, features, lmb, parameters)
             parameters = self.updateParameters(parameters, grads, self.alpha)
+            parameters = self._soft_threshold(parameters, features.shape[0])
             predictions = self.hypothesis(features, parameters)
             if count % 10 == 0:
                 print('%3i : cost function = {}'.format(costFct) % count)

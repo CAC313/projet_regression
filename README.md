@@ -1,5 +1,7 @@
 # Régression linéaire par descente de gradient
 
+![tests](https://github.com/CAC313/projet_regression/actions/workflows/tests.yml/badge.svg)
+
 Projet du cours « Algorithmie et utilisation de Python en analyse de données ».
 Jeu de données : **Body Fat Prediction** (252 hommes, 13 mesures corporelles ;
 cible : pourcentage de masse grasse `BodyFat`).
